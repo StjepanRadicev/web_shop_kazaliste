@@ -20,16 +20,16 @@ public class UserDetailsServiceImpl implements UserDetailsService {
 
     @Override
     @Transactional
-    public UserDetails loadUserByUsername(String username) throws UsernameNotFoundException {
+    public UserDetails loadUserByUsername(String username)
+            throws UsernameNotFoundException {
 
         User user = userRepository.findByUserName(username)
-                .orElseThrow(() -> new UsernameNotFoundException("Nije pronađen korisnik sa korisničkimn imenom " + username));
-
-        if (!user.isEmailVerified()) {
-            throw new DisabledException(
-                    "Molimo aktivirajte svoju e-poštu prije prijave."
-            );
-        }
+                .orElseThrow(() ->
+                        new UsernameNotFoundException(
+                                "Nije pronađen korisnik s korisničkim imenom "
+                                        + username
+                        )
+                );
 
         return UserDetailsImpl.build(user);
     }

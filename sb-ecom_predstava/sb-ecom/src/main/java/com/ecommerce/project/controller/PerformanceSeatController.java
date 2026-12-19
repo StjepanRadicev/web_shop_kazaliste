@@ -28,4 +28,16 @@ public class PerformanceSeatController {
 
         return new ResponseEntity<List<SeatDTO>>(seatDTO, HttpStatus.OK);
     }
+
+
+    @GetMapping("/admin/performances/{performanceId}/seats")
+    public ResponseEntity<List<SeatDTO>> getAdminPerformanceSeats(
+            @PathVariable Long performanceId
+    ) {
+
+        List<SeatDTO> seats =
+                performanceSeatService.getSeat(performanceId);
+
+        return ResponseEntity.ok(seats);
+    }
 }

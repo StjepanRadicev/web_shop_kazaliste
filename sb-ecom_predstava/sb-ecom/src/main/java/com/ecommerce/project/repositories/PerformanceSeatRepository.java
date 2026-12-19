@@ -10,6 +10,7 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -81,5 +82,13 @@ public interface PerformanceSeatRepository extends JpaRepository<PerformanceSeat
     WHERE ps.performance.performanceId = :performanceId
 """)
     int deleteByPerformanceId(@Param("performanceId") Long performanceId);
+
+
+
+    boolean existsByHeldByCartIdAndStatusAndHeldUntilAfter(
+            Long cartId,
+            PerformanceSeatStatus status,
+            LocalDateTime now
+    );
 
 }

@@ -32,6 +32,9 @@ public class PerformanceDTO {
     @PositiveOrZero(message = "Vrijednost nije ispravna.")
     private double price;
 
+    private Long hallId;
+
+    private String hallName;
 
     private String showDescription;
 

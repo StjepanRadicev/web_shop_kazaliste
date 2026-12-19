@@ -18,6 +18,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 
 @Service
 @Transactional
@@ -50,7 +51,7 @@ public PaymentIntent paymentIntent(StripePaymentDto stripePaymentDto) throws Str
         throw new APIException("Košarica je prazna!");
     }
 
-    LocalDateTime now = LocalDateTime.now();
+    LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
 
     boolean invalidReservation = cart.getCartItems().stream()
             .anyMatch(item -> {

@@ -2,19 +2,24 @@ package com.ecommerce.project.controller;
 
 import com.ecommerce.project.config.AppConstants;
 import com.ecommerce.project.exception.APIException;
-import com.ecommerce.project.payload.OrderDTO;
-import com.ecommerce.project.payload.OrderRequestDTO;
-import com.ecommerce.project.payload.OrderResponse;
-import com.ecommerce.project.payload.StripePaymentDto;
+import com.ecommerce.project.model.OrderHistoryFilter;
+import com.ecommerce.project.payload.*;
 import com.ecommerce.project.service.OrderService;
 import com.ecommerce.project.service.StripeService;
 import com.ecommerce.project.util.AuthUtil;
 import com.stripe.exception.StripeException;
 import com.stripe.model.PaymentIntent;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+
+import java.time.LocalDate;
 
 @RestController
 @RequestMapping("/api")
@@ -89,13 +94,46 @@ public class OrderController {
     @GetMapping("/admin/orders")
     public ResponseEntity<OrderResponse> getAllOrders(
 
-            @RequestParam(name = "pageNumber", defaultValue = AppConstants.PAGE_NUMBER, required = false) Integer pageNumber,
-            @RequestParam(name = "pageSize", defaultValue = AppConstants.PAGE_SIZE, required = false) Integer pageSize,
-            @RequestParam(name = "sortBy", defaultValue = AppConstants.SORT_PERFORMANCE_BY_01, required = false) String sortBy,
-            @RequestParam(name = "sortOrder", defaultValue = AppConstants.SORT_DIR, required = false) String sortOrder
+            @RequestParam(defaultValue = "0")
+            Integer pageNumber,
+
+            @RequestParam(defaultValue = "10")
+            Integer pageSize,
+
+            @RequestParam(defaultValue = "orderDate")
+            String sortBy,
+
+            @RequestParam(defaultValue = "desc")
+            String sortOrder,
+
+            @RequestParam(defaultValue = "")
+            String search,
+
+            @RequestParam(required = false)
+            Long showId,
+
+            @RequestParam(required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
+            LocalDate dateFrom,
+
+            @RequestParam(required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
+            LocalDate dateTo
     ) {
-        OrderResponse orderResponse = orderService.getAllOrders(pageNumber, pageSize, sortBy, sortOrder);
-        return new ResponseEntity<OrderResponse>(orderResponse, HttpStatus.OK);
+
+        OrderResponse orderResponse =
+                orderService.getAllOrders(
+                        pageNumber,
+                        pageSize,
+                        sortBy,
+                        sortOrder,
+                        search,
+                        showId,
+                        dateFrom,
+                        dateTo
+                );
+
+        return ResponseEntity.ok(orderResponse);
     }
 
 
@@ -121,6 +159,126 @@ public class OrderController {
     }
 
 
+    @GetMapping("/user/orders")
+    public ResponseEntity<MyOrdersResponse> getMyOrders(
+
+            @RequestParam(defaultValue = "0")
+            @Min(0) Integer pageNumber,
+
+            @RequestParam(defaultValue = "10")
+            @Min(1) @Max(100) Integer pageSize,
+
+            @RequestParam(defaultValue = "ALL")
+            OrderHistoryFilter filter
+    ) {
+
+        String email = authUtil.loggedInEmail();
+
+        MyOrdersResponse response =
+                orderService.getMyOrders(
+                        email,
+                        pageNumber,
+                        pageSize,
+                        filter
+                );
+
+        return ResponseEntity.ok(response);
+    }
+
+
+    @GetMapping("/user/orders/{orderId}")
+    public ResponseEntity<OrderDTO> getMyOrderDetails(
+            @PathVariable Long orderId
+    ) {
+
+        String email = authUtil.loggedInEmail();
+
+        OrderDTO response =
+                orderService.getMyOrderDetails(
+                        email,
+                        orderId
+                );
+
+        return ResponseEntity.ok(response);
+    }
+
+
+    @GetMapping("/user/orders/{orderId}/tickets/pdf")
+    public ResponseEntity<byte[]> downloadAllTickets(
+
+            @PathVariable Long orderId
+    ) {
+
+        String email = authUtil.loggedInEmail();
+
+        byte[] pdf = orderService.generateMyTicketsPdf(
+                email,
+                orderId,
+                null
+        );
+
+        String filename =
+                "ulaznice-" + orderId + ".pdf";
+
+        return ResponseEntity.ok()
+
+                .contentType(MediaType.APPLICATION_PDF)
+
+                .header(
+                        HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename=\"" +
+                                filename + "\""
+                )
+
+                .header(
+                        HttpHeaders.CACHE_CONTROL,
+                        "no-store"
+                )
+
+                .body(pdf);
+    }
+
+
+    @GetMapping(
+            "/user/orders/{orderId}/performances/{performanceId}/tickets/pdf"
+    )
+    public ResponseEntity<byte[]> downloadPerformanceTickets(
+
+            @PathVariable Long orderId,
+
+            @PathVariable Long performanceId
+    ) {
+
+        String email = authUtil.loggedInEmail();
+
+        byte[] pdf = orderService.generateMyTicketsPdf(
+                email,
+                orderId,
+                performanceId
+        );
+
+        String filename =
+                "ulaznica-" +
+                        orderId + "-" +
+                        performanceId + ".pdf";
+
+        return ResponseEntity.ok()
+
+                .contentType(MediaType.APPLICATION_PDF)
+
+                .header(
+                        HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename=\"" +
+                                filename + "\""
+                )
+
+                .header(
+                        HttpHeaders.CACHE_CONTROL,
+                        "no-store"
+                )
+
+                .body(pdf);
+    }
 }
 
 

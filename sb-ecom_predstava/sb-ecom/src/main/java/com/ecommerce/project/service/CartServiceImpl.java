@@ -10,6 +10,7 @@ import com.ecommerce.project.util.AuthUtil;
 import org.modelmapper.ModelMapper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -47,6 +48,9 @@ public class CartServiceImpl implements CartService{
     @Autowired
     PerformanceSeatRepository performanceSeatRepository;
 
+    @Autowired
+    UserRepository userRepository;
+
 
     @Transactional
     @Override
@@ -72,7 +76,8 @@ public class CartServiceImpl implements CartService{
             // expired hold => release
             if (performanceSeat.getStatus() == PerformanceSeatStatus.HELD
                     && performanceSeat.getHeldUntil() != null
-                    && performanceSeat.getHeldUntil().isBefore(LocalDateTime.now())) {
+                    && !performanceSeat.getHeldUntil()
+                    .isAfter(LocalDateTime.now(ZoneOffset.UTC))) {
                 performanceSeat.setStatus(PerformanceSeatStatus.AVAILABLE);
                 performanceSeat.setHeldUntil(null);
                 performanceSeat.setHeldByCartId(null);
@@ -157,7 +162,9 @@ public class CartServiceImpl implements CartService{
         // 1) hold in base
         performanceSeat.setStatus(PerformanceSeatStatus.HELD);
         performanceSeat.setHeldByCartId(cart.getCartId());
-        performanceSeat.setHeldUntil(LocalDateTime.now().plusMinutes(2));
+        performanceSeat.setHeldUntil(
+                LocalDateTime.now(ZoneOffset.UTC).plusMinutes(4)
+        );
 
         performanceSeatRepository.save(performanceSeat);
 
@@ -345,22 +352,48 @@ public class CartServiceImpl implements CartService{
 
     }
 
+
+
     private Cart createCart() {
-        Cart userCart = cartRepository.findCartByEmail(authUtil.loggedInEmail());
+
+        // Zaključavanje korisničkog zapisa
+        User user = userRepository
+                .findByUserNameForUpdate(authUtil.loggedInUsername())
+                .orElseThrow(() -> new UsernameNotFoundException(
+                        "Korisnik nije pronađen."
+                ));
+
+        // Provjera statusa korisničkog računa
+        if (user.isBlocked()) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Vaš korisnički račun je blokiran."
+            );
+        }
+
+        // Dohvaćanje postojeće košarice
+        Cart userCart = cartRepository.findCartByEmail(user.getEmail());
 
         if (userCart != null) {
-            if( userCart.getCartItems().isEmpty()){
+
+            if (userCart.getCartItems().isEmpty()) {
                 userCart.setTotalPrice(0.00);
             }
+
             return userCart;
         }
 
+        // Kreiranje nove košarice
         Cart cart = new Cart();
         cart.setTotalPrice(0.00);
-        cart.setUser(authUtil.loggedInUser());
+        cart.setUser(user);
 
         return cartRepository.save(cart);
     }
+
+
+
+
 
     @Transactional
     public void cleanupExpiredHeldItems() {

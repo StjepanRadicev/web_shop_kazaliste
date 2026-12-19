@@ -33,7 +33,15 @@ public class AuthEntryPointJwt implements AuthenticationEntryPoint {
         final Map<String, Object> body = new HashMap<>();
         body.put("status", HttpServletResponse.SC_UNAUTHORIZED);
         body.put("error", "Unauthorized");
-        body.put("message", authException.getMessage());
+        String authErrorMessage =
+                (String) request.getAttribute("authErrorMessage");
+
+        body.put(
+                "message",
+                authErrorMessage != null
+                        ? authErrorMessage
+                        : "Za pristup ovoj funkcionalnosti potrebna je valjana prijava."
+        );
         body.put("path", request.getServletPath());
 
         final ObjectMapper mapper = new ObjectMapper();

@@ -40,4 +40,9 @@ public class AuthUtil {
     }
 
 
+    public String loggedInUsername() {
+        return SecurityContextHolder.getContext()
+                .getAuthentication()
+                .getName();
+    }
 }

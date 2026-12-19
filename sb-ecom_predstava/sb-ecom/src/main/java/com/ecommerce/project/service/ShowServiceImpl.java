@@ -4,6 +4,7 @@ import com.ecommerce.project.exception.APIException;
 import com.ecommerce.project.exception.ResourceNotFoundException;
 import com.ecommerce.project.helper.SortValidator;
 import com.ecommerce.project.model.Category;
+import com.ecommerce.project.model.Performance;
 import com.ecommerce.project.model.Show;
 import com.ecommerce.project.payload.ShowDTO;
 import com.ecommerce.project.payload.ShowResponse;
@@ -19,7 +20,10 @@ import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Objects;
 
 @Service
 public class ShowServiceImpl implements ShowService{
@@ -138,36 +142,73 @@ public class ShowServiceImpl implements ShowService{
         return dto;
     }
 
+
+
+    @Transactional
     @Override
-    public ShowDTO updateShow(ShowDTO showDTO, Long showId, Long categoryId) {
-        // Get the existing show from DB
+    public ShowDTO updateShow(
+            ShowDTO showDTO,
+            Long showId,
+            Long categoryId
+    ) {
         Show showFromDb = showRepository.findById(showId)
-                .orElseThrow(()-> new ResourceNotFoundException("Show", "showId", showId));
+                .orElseThrow(() ->
+                        new ResourceNotFoundException(
+                                "Show", "showId", showId
+                        ));
 
         Category category = categoryRepository.findById(categoryId)
                 .orElseThrow(() ->
-                        new ResourceNotFoundException("Category", "categoryId", categoryId));
+                        new ResourceNotFoundException(
+                                "Category", "categoryId", categoryId
+                        ));
 
         Show show = modelMapper.map(showDTO, Show.class);
 
-        Show savedShowByName = showRepository.findByShowNameIgnoreCase(show.getShowName());
+        Show savedShowByName =
+                showRepository.findByShowNameIgnoreCase(
+                        show.getShowName()
+                );
 
-
+        // Provjera naziva predstave
         if (savedShowByName != null) {
             if (!savedShowByName.getShowId().equals(showId)) {
-                throw new APIException("Predstava s imenom " + show.getShowName() + " već postoji !");
+                throw new APIException(
+                        "Predstava s imenom " +
+                                show.getShowName() +
+                                " već postoji!"
+                );
             }
         }
 
+        // Provjera trajanja
         if (show.getDuration() == null || show.getDuration() <= 0) {
-            throw new APIException("Trajanje predstave mora biti veće od 0 minuta.");
+            throw new APIException(
+                    "Trajanje predstave mora biti veće od 0 minuta."
+            );
         }
 
-        if(show.getShowDescription().trim().length() < 100 || show.getShowDescription().trim().length() > 1000) {
-            throw new APIException("Opis mora imati između 100 i 1000 znakova..");
+        // Provjera opisa
+        if (show.getShowDescription().trim().length() < 100 ||
+                show.getShowDescription().trim().length() > 1000) {
+
+            throw new APIException(
+                    "Opis mora imati između 100 i 1000 znakova."
+            );
         }
 
-        // Update the product info with the one in request body
+        // Provjera kolizije samo ako se trajanje mijenja
+        if (!Objects.equals(
+                showFromDb.getDuration(),
+                show.getDuration()
+        )) {
+            validateDurationChange(
+                    showId,
+                    show.getDuration()
+            );
+        }
+
+        // Ažuriranje predstave nakon uspješnih provjera
         showFromDb.setShowName(show.getShowName());
         showFromDb.setDuration(show.getDuration());
         showFromDb.setShowDescription(show.getShowDescription());
@@ -175,7 +216,96 @@ public class ShowServiceImpl implements ShowService{
 
         Show updatedShow = showRepository.save(showFromDb);
 
-        return  modelMapper.map(updatedShow, ShowDTO.class);
+        return modelMapper.map(updatedShow, ShowDTO.class);
+    }
+
+
+
+
+    private void validateDurationChange(Long showId, long newDuration) {
+
+        LocalDateTime now = LocalDateTime.now();
+
+        DateTimeFormatter formatter =
+                DateTimeFormatter.ofPattern("dd.MM.yyyy. HH:mm");
+
+        List<Performance> performances =
+                performanceRepository.findByShow_ShowId(showId);
+
+        for (Performance performance : performances) {
+
+            LocalDateTime newStart = performance.getLocalDateTime();
+
+            LocalDateTime newEnd =
+                    newStart.plusMinutes(newDuration);
+
+            // Preskačemo izvedbe čiji je novi termin u cijelosti prošao
+            if (!newEnd.isAfter(now)) {
+                continue;
+            }
+
+            Long hallId = performance.getHall().getHallId();
+
+            List<Performance> possibleOverlaps =
+                    performanceRepository
+                            .findByHall_HallIdAndLocalDateTimeBefore(
+                                    hallId,
+                                    newEnd
+                            );
+
+            for (Performance other : possibleOverlaps) {
+
+                // Izvedba se ne uspoređuje sama sa sobom
+                if (Objects.equals(
+                        performance.getPerformanceId(),
+                        other.getPerformanceId()
+                )) {
+                    continue;
+                }
+
+                // Ako je riječ o istoj predstavi,
+                // i druga izvedba dobiva novo trajanje
+                long otherDuration =
+                        Objects.equals(
+                                other.getShow().getShowId(),
+                                showId
+                        )
+                                ? newDuration
+                                : other.getShow().getDuration();
+
+                LocalDateTime otherStart =
+                        other.getLocalDateTime();
+
+                LocalDateTime otherEnd =
+                        otherStart.plusMinutes(otherDuration);
+
+                // Zanemarujemo kolizije koje su u cijelosti u prošlosti
+                if (!otherEnd.isAfter(now)) {
+                    continue;
+                }
+
+                boolean overlaps =
+                        newStart.isBefore(otherEnd) &&
+                                otherStart.isBefore(newEnd);
+
+                if (overlaps) {
+                    throw new APIException(
+                            "Trajanje predstave nije moguće promijeniti " +
+                                    "jer bi došlo do preklapanja termina. " +
+                                    "Izvedba: " +
+                                    performance.getShow().getShowName() +
+                                    ", početak: " +
+                                    newStart.format(formatter) +
+                                    ", preklapa se s izvedbom: " +
+                                    other.getShow().getShowName() +
+                                    ", početak: " +
+                                    otherStart.format(formatter) +
+                                    ", dvorana: " +
+                                    performance.getHall().getName() + "."
+                    );
+                }
+            }
+        }
     }
 }
 

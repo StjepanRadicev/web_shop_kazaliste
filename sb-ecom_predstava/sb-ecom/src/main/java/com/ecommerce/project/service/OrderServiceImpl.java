@@ -5,9 +5,7 @@ import com.ecommerce.project.email.EmailService;
 import com.ecommerce.project.exception.APIException;
 import com.ecommerce.project.exception.ResourceNotFoundException;
 import com.ecommerce.project.model.*;
-import com.ecommerce.project.payload.OrderDTO;
-import com.ecommerce.project.payload.OrderItemDTO;
-import com.ecommerce.project.payload.OrderResponse;
+import com.ecommerce.project.payload.*;
 import com.ecommerce.project.repositories.*;
 import com.stripe.exception.StripeException;
 import com.stripe.model.PaymentIntent;
@@ -17,13 +15,23 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.server.ResponseStatusException;
+
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -67,95 +75,36 @@ public class OrderServiceImpl implements OrderService{
     @Autowired
     private UserRepository userRepository;
 
+    @Autowired
+    private TicketPdfService ticketPdfService;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
+    private static final Logger log =
+            LoggerFactory.getLogger(OrderServiceImpl.class);
+
     @Override
     @Transactional
     public OrderDTO placeOrder(String emailId, Long addressId, String paymentMethod, String pgName, String pgPaymentId, String pgStatus, String pgResponseMessage) {
-//        // Getting User Cart
-//        Cart cart = cartRepository.findCartByEmail(emailId);
-//        if (cart == null) {
-//            throw new ResourceNotFoundException("Cart", "email", emailId);
-//        }
-//
-//        Address address = addressRepository.findById(addressId)
-//                .orElseThrow(() -> new ResourceNotFoundException("Address", "addressId", addressId));
-//
-//        // Create a new order with payment info
-//
-//        Order order = new Order();
-//        order.setEmail(emailId);
-//        order.setOrderDate(LocalDateTime.now());
-//        order.setTotalAmount(cart.getTotalPrice());
-//        order.setOrderStatus("Order Accepted !");
-//        order.setAddress(address);
-//
-//        Payment payment = new Payment(paymentMethod, pgPaymentId, pgStatus, pgResponseMessage, pgName);
-//        payment.setOrder(order);
-//        payment = paymentRepository.save(payment);
-//        order.setPayment(payment);
-//
-//        Order savedOrder = orderRepository.save(order);
-//
-//        // Get items from the cart into order items
-//        List<CartItem> cartItems = cart.getCartItems();
-//        if (cartItems.isEmpty()) {
-//            throw new APIException("Cart is empty");
-//        }
-//
-//        List<OrderItem> orderItems = new ArrayList<>();
-//        for(CartItem cartItem : cartItems) {
-//            OrderItem orderItem = new OrderItem();
-//
-//            if(cartItem.getPerformanceSeat().getStatus().equals(PerformanceSeatStatus.AVAILABLE)
-//                    || cartItem.getPerformanceSeat().getHeldUntil().isBefore(LocalDateTime.now())
-//                    || !cartItem.getPerformanceSeat().getHeldByCartId().equals(cart.getCartId())) {
-//                throw new APIException("Molim da ponovo dodate sjedalo u košaricu!");
-//            }
-//
-//            orderItem.setPerformanceSeat(cartItem.getPerformanceSeat());
-//
-//            orderItem.setDiscount(cartItem.getDiscount());
-//            orderItem.setOrderedPerformancePrice(cartItem.getPerformancePrice());
-//            orderItem.setOrder(savedOrder);
-//            orderItems.add(orderItem);
-//        }
-//
-//        orderItems = orderItemRepository.saveAll(orderItems);
-//
-//
-//        // Update performanceSeat Status
-//        cart.getCartItems().forEach(item -> {
-////
-//            PerformanceSeat performanceSeat = item.getPerformanceSeat();
-//
-//            performanceSeat.setStatus(PerformanceSeatStatus.SOLD);
-//
-//            performanceseatRepository.save(performanceSeat);
-//
-//            // Clear the cart
-//            cartService.deletePerformanceFromCart(cart.getCartId(), item.getPerformanceSeat().getPerformanceSeatId());
-//        });
-//
-//      // Send back the order summary
-//        OrderDTO orderDTO = modelMapper.map(savedOrder, OrderDTO.class);
-//
-//        orderDTO.setAddressId(addressId);
-//
-//        List<OrderItemDTO> itemDTOs = cart.getCartItems().stream()
-//                .map(ci -> {
-//                    OrderItemDTO dto = new OrderItemDTO();
-//                    //dto.setPerformanceName(ci.getPerformanceSeat().getPerformance().getPerformanceName());
-//                    dto.setRowLabel(ci.getPerformanceSeat().getSeat().getRowLabel());
-//                    dto.setSection(ci.getPerformanceSeat().getSeat().getSection());
-//                    dto.setOrderedPerformancePrice(ci.getPerformancePrice());
-//                    dto.setDiscount(ci.getDiscount());
-//                    return dto;
-//                })
-//                .toList();
-//
-//        orderDTO.setOrderItems(itemDTOs);
-//
-//        return orderDTO;
-        // }
+
+
+
+        // Zaključavanje korisničkog zapisa
+        User user = userRepository.findByEmailForUpdate(emailId)
+                .orElseThrow(() ->
+                        new ResourceNotFoundException(
+                                "User", "email", emailId
+                        )
+                );
+
+        // Provjera statusa korisničkog računa
+        if (user.isBlocked()) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Vaš korisnički račun je blokiran."
+            );
+        }
 
 
         {
@@ -213,7 +162,7 @@ public class OrderServiceImpl implements OrderService{
             }
 
             // 1. Zaključaj i provjeri sva sjedala
-            LocalDateTime now = LocalDateTime.now();
+            LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
 
             for (CartItem item : cartItems) {
 
@@ -392,24 +341,79 @@ public class OrderServiceImpl implements OrderService{
 
 
     @Override
-    public OrderResponse getAllOrders(Integer pageNumber, Integer pageSize, String sortBy, String sortOrder) {
+    @Transactional(readOnly = true)
+    public OrderResponse getAllOrders(
+            Integer pageNumber,
+            Integer pageSize,
+            String sortBy,
+            String sortOrder,
+            String search,
+            Long showId,
+            LocalDate dateFrom,
+            LocalDate dateTo
+    ) {
 
+        // Provjera raspona datuma
+        if (dateFrom != null
+                && dateTo != null
+                && dateFrom.isAfter(dateTo)) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Početni datum ne može biti nakon završnog datuma."
+            );
+        }
+
+        // Priprema pojma za pretraživanje
+        String searchTerm =
+                search == null ? "" : search.trim();
+
+        // Priprema raspona datuma
+        LocalDateTime from = dateFrom != null
+                ? dateFrom.atStartOfDay()
+                : null;
+
+        LocalDateTime to = dateTo != null
+                ? dateTo.plusDays(1).atStartOfDay()
+                : null;
+
+        // Sortiranje
         Sort sortByAndOrder = sortOrder.equalsIgnoreCase("asc")
                 ? Sort.by(sortBy).ascending()
                 : Sort.by(sortBy).descending();
-        Pageable pageDetails = PageRequest.of(pageNumber, pageSize, sortByAndOrder);
-        Page<Order> pageOrders = orderRepository.findAll(pageDetails);
-        List<Order> orders = pageOrders.getContent();
-        List<OrderDTO> orderDTOs = orders.stream()
-                .map(order -> modelMapper.map(order, OrderDTO.class))
+
+        // Paginacija
+        Pageable pageDetails = PageRequest.of(
+                pageNumber,
+                pageSize,
+                sortByAndOrder
+        );
+
+        // Dohvaćanje filtriranih kupnji
+        Page<Order> pageOrders =
+                orderRepository.findAdminOrders(
+                        searchTerm,
+                        showId,
+                        from,
+                        to,
+                        pageDetails
+                );
+
+        // Mapiranje
+        List<OrderDTO> orderDTOs = pageOrders.getContent()
+                .stream()
+                .map(this::mapAdminOrderToDTO)
                 .toList();
+
         OrderResponse orderResponse = new OrderResponse();
+
         orderResponse.setContent(orderDTOs);
         orderResponse.setPageNumber(pageOrders.getNumber());
         orderResponse.setPageSize(pageOrders.getSize());
         orderResponse.setTotalElements(pageOrders.getTotalElements());
         orderResponse.setTotalPages(pageOrders.getTotalPages());
         orderResponse.setLastPage(pageOrders.isLast());
+
         return orderResponse;
     }
 
@@ -426,16 +430,56 @@ public class OrderServiceImpl implements OrderService{
 
                     @Override
                     public void afterCommit() {
+
                         try {
+
+                            // Zasebna transakcija za dohvaćanje
+                            // podataka potrebnih za PDF
+                            TransactionTemplate transactionTemplate =
+                                    new TransactionTemplate(
+                                            transactionManager
+                                    );
+
+                            transactionTemplate.setPropagationBehavior(
+                                    TransactionDefinition.PROPAGATION_REQUIRES_NEW
+                            );
+
+                            transactionTemplate.setReadOnly(true);
+
+                            OrderDTO orderDTO =
+                                    transactionTemplate.execute(status ->
+                                            getMyOrderDetails(
+                                                    customerEmail,
+                                                    orderId
+                                            )
+                                    );
+
+                            // Generiranje PDF-a za sve izvedbe kupnje
+                            byte[] pdfTickets =
+                                    ticketPdfService.generateTickets(
+                                            orderDTO,
+                                            null
+                                    );
+
+                            // Slanje potvrde kupnje s PDF privitkom
                             emailService.sendOrderConfirmation(
                                     customerEmail,
                                     orderId,
-                                    totalAmount
+                                    totalAmount,
+                                    pdfTickets
                             );
+
+                            log.info(
+                                    "Potvrda kupnje s PDF ulaznicama poslana za narudžbu #{}",
+                                    orderId
+                            );
+
                         } catch (Exception e) {
-                            System.err.println(
-                                    "Greška prilikom slanja potvrde kupnje: "
-                                            + e.getMessage()
+
+                            log.error(
+                                    "Greška prilikom generiranja ili slanja ulaznica za narudžbu #{}",
+                                    orderId,
+                                    e
                             );
                         }
                     }
@@ -467,26 +511,16 @@ public class OrderServiceImpl implements OrderService{
                 sortByAndOrder
         );
 
-        Page<Order> pageOrders = orderRepository.findByEmailIgnoreCase(
-                user.getEmail(),
-                pageDetails
-        );
+        Page<Order> pageOrders =
+                orderRepository.findByEmailIgnoreCaseAndOrderStatus(
+                        user.getEmail(),
+                        "PAID",
+                        pageDetails
+                );
 
         List<OrderDTO> orderDTOs = pageOrders.getContent()
                 .stream()
-                .map(order -> {
-
-                    OrderDTO dto = modelMapper.map(order, OrderDTO.class);
-
-                    List<OrderItemDTO> itemDTOs = order.getOrderItems()
-                            .stream()
-                            .map(this::mapOrderItemToDTO)
-                            .toList();
-
-                    dto.setOrderItems(itemDTOs);
-
-                    return dto;
-                })
+                .map(this::mapAdminOrderToDTO)
                 .toList();
 
         OrderResponse orderResponse = new OrderResponse();
@@ -508,18 +542,33 @@ public class OrderServiceImpl implements OrderService{
 
         PerformanceSeat performanceSeat = item.getPerformanceSeat();
 
+        Performance performance = performanceSeat.getPerformance();
+
+        Seat seat = performanceSeat.getSeat();
+
+        // Podaci o izvedbi
+        dto.setPerformanceId(performance.getPerformanceId());
+
         dto.setPerformanceName(
-                performanceSeat.getPerformance().getShow().getShowName()
+                performance.getShow().getShowName()
         );
 
-        dto.setRowLabel(
-                performanceSeat.getSeat().getRowLabel()
+        dto.setHallName(
+                performance.getHall().getName()
         );
 
-        dto.setSeatNumber(
-                performanceSeat.getSeat().getSeatNumber()
+        dto.setPerformanceDateTime(
+                performance.getLocalDateTime()
         );
 
+        // Podaci o sjedalu
+        dto.setSection(seat.getSection());
+
+        dto.setRowLabel(seat.getRowLabel());
+
+        dto.setSeatNumber(seat.getSeatNumber());
+
+        // Podaci o cijeni prilikom kupnje
         dto.setDiscount(item.getDiscount());
 
         dto.setOrderedPerformancePrice(
@@ -528,7 +577,213 @@ public class OrderServiceImpl implements OrderService{
 
         return dto;
     }
+
+
+    private OrderDTO mapAdminOrderToDTO(Order order) {
+
+        OrderDTO dto = new OrderDTO();
+
+        // Osnovni podaci o narudžbi
+        dto.setOrderId(order.getOrderId());
+        dto.setEmail(order.getEmail());
+        dto.setOrderDate(order.getOrderDate());
+        dto.setTotalAmount(order.getTotalAmount());
+        dto.setOrderStatus(order.getOrderStatus());
+
+        // Dohvaćanje korisničkog imena prema e-mailu
+        String userName = userRepository.findByEmail(order.getEmail())
+                .map(User::getUserName)
+                .orElse(null);
+
+        dto.setUserName(userName);
+
+        // Podaci o adresi
+        if (order.getAddress() != null) {
+            dto.setAddressId(order.getAddress().getAddressId());
+        }
+
+        // Podaci o plaćanju
+        if (order.getPayment() != null) {
+            dto.setPayment(
+                    modelMapper.map(
+                            order.getPayment(),
+                            PaymentDTO.class
+                    )
+            );
+        }
+
+        // Ručno mapiranje ulaznica
+        List<OrderItemDTO> itemDTOs = order.getOrderItems()
+                .stream()
+                .map(this::mapOrderItemToDTO)
+                .toList();
+
+        dto.setOrderItems(itemDTOs);
+
+        return dto;
+    }
+
+
+    @Override
+    @Transactional(readOnly = true)
+    public MyOrdersResponse getMyOrders(
+            String email,
+            Integer pageNumber,
+            Integer pageSize,
+            OrderHistoryFilter filter
+    ) {
+
+        // 1. Sortiranje od najnovije kupnje
+        Sort sort = Sort.by(
+                Sort.Order.desc("orderDate"),
+                Sort.Order.desc("orderId")
+        );
+
+        // 2. Paginacija
+        Pageable pageable = PageRequest.of(
+                pageNumber,
+                pageSize,
+                sort
+        );
+
+        // 3. Dohvaćanje vlastitih kupnji
+        Page<Order> pageOrders =
+                orderRepository.findMyOrders(
+                        email,
+                        filter.name(),
+                        LocalDateTime.now(),
+                        pageable
+                );
+
+        // 4. Mapiranje kupnji
+        List<OrderDTO> orderDTOs =
+                pageOrders.getContent()
+                        .stream()
+                        .map(this::mapMyOrderToDTO)
+                        .toList();
+
+        // 5. Priprema paginiranog odgovora
+        OrderResponse orderResponse =
+                new OrderResponse();
+
+        orderResponse.setContent(orderDTOs);
+
+        orderResponse.setPageNumber(
+                pageOrders.getNumber()
+        );
+
+        orderResponse.setPageSize(
+                pageOrders.getSize()
+        );
+
+        orderResponse.setTotalElements(
+                pageOrders.getTotalElements()
+        );
+
+        orderResponse.setTotalPages(
+                pageOrders.getTotalPages()
+        );
+
+        orderResponse.setLastPage(
+                pageOrders.isLast()
+        );
+
+        // 6. Ukupan broj plaćenih kupnji
+        long totalOrders =
+                orderRepository.countByEmailAndOrderStatus(
+                        email,
+                        "PAID"
+                );
+
+        // 7. Ukupan broj kupljenih ulaznica
+        long totalTickets =
+                orderItemRepository.countPurchasedTicketsByEmail(
+                        email
+                );
+
+        // 8. Konačan odgovor
+        return new MyOrdersResponse(
+                orderResponse,
+                totalOrders,
+                totalTickets
+        );
+    }
+
+
+
+    @Override
+    @Transactional(readOnly = true)
+    public OrderDTO getMyOrderDetails(
+            String email,
+            Long orderId
+    ) {
+
+        Order order = orderRepository
+                .findByOrderIdAndEmailAndOrderStatus(
+                        orderId,
+                        email,
+                        "PAID"
+                )
+                .orElseThrow(() ->
+                        new ResourceNotFoundException(
+                                "Order",
+                                "orderId",
+                                orderId
+                        )
+                );
+
+        return mapMyOrderToDTO(order);
+    }
+
+    private OrderDTO mapMyOrderToDTO(Order order) {
+
+        OrderDTO dto = new OrderDTO();
+
+        // Osnovni podaci kupnje
+        dto.setOrderId(order.getOrderId());
+
+        dto.setOrderDate(order.getOrderDate());
+
+        dto.setTotalAmount(order.getTotalAmount());
+
+        dto.setOrderStatus(order.getOrderStatus());
+
+        // Mapiranje kupljenih ulaznica
+        List<OrderItemDTO> orderItems =
+                order.getOrderItems()
+                        .stream()
+                        .map(this::mapOrderItemToDTO)
+                        .toList();
+
+        dto.setOrderItems(orderItems);
+
+        return dto;
+    }
+
+
+    @Override
+    @Transactional(readOnly = true)
+    public byte[] generateMyTicketsPdf(
+            String email,
+            Long orderId,
+            Long performanceId
+    ) {
+
+        // Provjera vlasništva i statusa kupnje
+        OrderDTO order = getMyOrderDetails(
+                email,
+                orderId
+        );
+
+        // Generiranje PDF-a
+        return ticketPdfService.generateTickets(
+                order,
+                performanceId
+        );
+    }
 }
+
+
 
 
 

@@ -3,6 +3,7 @@ package com.ecommerce.project.security;
 import com.ecommerce.project.config.DemoUsersProperties;
 import com.ecommerce.project.security.jwt.AuthEntryPointJwt;
 import com.ecommerce.project.security.jwt.AuthTokenFilter;
+import com.ecommerce.project.security.services.UserDetailsImpl;
 import com.ecommerce.project.security.services.UserDetailsServiceImpl;
 import jakarta.servlet.DispatcherType;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -10,6 +11,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.CredentialsExpiredException;
 import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
@@ -50,11 +52,27 @@ public class WebSecurityConfig {
 
     @Bean
     public DaoAuthenticationProvider authenticationProvider() {
-        DaoAuthenticationProvider authenticationProvider = new DaoAuthenticationProvider();
+
+        DaoAuthenticationProvider authenticationProvider =
+                new DaoAuthenticationProvider();
 
         authenticationProvider.setUserDetailsService(userDetailsService);
 
         authenticationProvider.setPasswordEncoder(passwordEncoder());
+
+        // Provjere nakon uspješne provjere zaporke
+        authenticationProvider.setPostAuthenticationChecks(userDetails -> {
+
+            UserDetailsImpl user = (UserDetailsImpl) userDetails;
+
+            user.validateAccountStatus();
+
+            if (!user.isCredentialsNonExpired()) {
+                throw new CredentialsExpiredException(
+                        "Vaša zaporka je istekla."
+                );
+            }
+        });
 
         return authenticationProvider;
     }
@@ -80,7 +98,8 @@ public class WebSecurityConfig {
                                         SessionCreationPolicy.STATELESS)
                 )
                 .authorizeHttpRequests(auth ->
-                auth.requestMatchers("/api/auth/**").permitAll()
+                        auth.requestMatchers("/api/auth/user").authenticated()
+                                .requestMatchers("/api/auth/**").permitAll()
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers("/v3/api-docs/**").permitAll()
                         .requestMatchers("/h2-console/**").permitAll()

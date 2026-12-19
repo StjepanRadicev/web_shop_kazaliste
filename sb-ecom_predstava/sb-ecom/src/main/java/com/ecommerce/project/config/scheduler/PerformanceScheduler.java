@@ -9,18 +9,33 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 
 @Service
+@RequiredArgsConstructor
 public class PerformanceScheduler {
 
     private final PerformanceRepository performanceRepository;
 
-    public PerformanceScheduler(PerformanceRepository performanceRepository) {
-        this.performanceRepository = performanceRepository;
-    }
-
-    @Scheduled(fixedDelay = 60000) // svake minute
+    @Scheduled(fixedDelay = 60000)
     @Transactional
-    public void updateFinishedPerformances() {
-        int updated = performanceRepository.markFinished(LocalDateTime.now());
-        System.out.println("Marked as FINISHED: " + updated);
+    public void updatePerformanceStatuses() {
+
+        LocalDateTime now = LocalDateTime.now();
+
+        // Izvedbe čiji je termin prošao
+        int finished = performanceRepository.markFinished(now);
+
+        // Buduće izvedbe za koje su sve ulaznice plaćene
+        int soldOut = performanceRepository.markSoldOut(now);
+
+        if (finished > 0) {
+            System.out.println(
+                    "Marked as FINISHED: " + finished
+            );
+        }
+
+        if (soldOut > 0) {
+            System.out.println(
+                    "Marked as SOLD_OUT: " + soldOut
+            );
+        }
     }
 }

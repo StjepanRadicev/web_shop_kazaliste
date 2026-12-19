@@ -30,10 +30,11 @@ public interface PerformanceRepository extends JpaRepository<Performance, Long>,
 
     @Modifying
     @Query("""
-        update Performance p
-        set p.status = 'FINISHED'
-        where p.status = 'PUBLISHED'
-          and p.localDateTime < :now
+    UPDATE Performance p
+    SET p.status = 'FINISHED',
+        p.version = p.version + 1
+    WHERE p.status IN ('PUBLISHED', 'SOLD_OUT')
+      AND p.localDateTime <= :now
     """)
     int markFinished(@Param("now") LocalDateTime now);
 
@@ -61,6 +62,31 @@ public interface PerformanceRepository extends JpaRepository<Performance, Long>,
     boolean existsByUser_UserId(Long userId);
 
     boolean existsByShow_ShowId(Long showId);
+
+    @Modifying
+    @Query("""
+    UPDATE Performance p
+    SET p.status = 'SOLD_OUT',
+        p.version = p.version + 1
+    WHERE p.status = 'PUBLISHED'
+      AND p.localDateTime > :now
+      AND p.totalSeats > 0
+      AND p.totalSeats = (
+          SELECT COUNT(DISTINCT oi.performanceSeat.performanceSeatId)
+          FROM OrderItem oi
+          WHERE oi.performanceSeat.performance.performanceId = p.performanceId
+            AND oi.order.orderStatus = 'PAID'
+      )
+    """)
+    int markSoldOut(@Param("now") LocalDateTime now);
+
+
+    List<Performance> findByShow_ShowId(Long showId);
+
+    List<Performance> findByHall_HallIdAndLocalDateTimeBefore(
+            Long hallId,
+            LocalDateTime end
+    );
 }
 
 

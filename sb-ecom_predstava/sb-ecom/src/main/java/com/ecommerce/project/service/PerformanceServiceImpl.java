@@ -6,9 +6,7 @@ import com.ecommerce.project.helper.JsonPatchUtils;
 import com.ecommerce.project.helper.SortHelper;
 import com.ecommerce.project.helper.SortValidator;
 import com.ecommerce.project.model.*;
-import com.ecommerce.project.payload.CartDTO;
-import com.ecommerce.project.payload.PerformanceDTO;
-import com.ecommerce.project.payload.PerformanceResponse;
+import com.ecommerce.project.payload.*;
 import com.ecommerce.project.repositories.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -23,6 +21,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 
@@ -40,6 +39,7 @@ import java.util.stream.Collectors;
 import jakarta.persistence.criteria.Predicate;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.server.ResponseStatusException;
 
 
 @Service
@@ -270,8 +270,12 @@ public class PerformanceServiceImpl implements PerformanceService {
             );
 
             predicates.add(
-                    cb.equal(root.get("status"), PerformanceStatus.PUBLISHED)
+                    root.get("status").in(
+                            PerformanceStatus.PUBLISHED,
+                            PerformanceStatus.SOLD_OUT
+                    )
             );
+            
 
             if (name != null && !name.isBlank()) {
                 predicates.add(
@@ -340,66 +344,91 @@ public class PerformanceServiceImpl implements PerformanceService {
 
     @Transactional
     @Override
-    public PerformanceDTO updatePerformance(PerformanceDTO performanceDTO, Long performanceId) {
-        // Get the existing product from DB
-        Performance performanceFromDb = performanceRepository.findById(performanceId)
-                .orElseThrow(() -> new ResourceNotFoundException("Product", "productId", performanceId ));
+    public PerformanceDTO updatePerformance(
+            PerformanceDTO performanceDTO,
+            Long performanceId) {
 
-        // provjera jel izvedba završila
-        if (performanceFromDb.getStatus() == PerformanceStatus.FINISHED) {
+        Performance performanceFromDb = performanceRepository.findById(performanceId)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Performance", "performanceId", performanceId
+                ));
+
+        // 1. Provjera trenutnog statusa izvedbe
+        PerformanceStatus currentStatus = performanceFromDb.getStatus();
+
+        if (currentStatus == PerformanceStatus.FINISHED
+                || currentStatus == PerformanceStatus.SOLD_OUT) {
+
             throw new APIException(
-                    "Završenu izvedbu nije moguće ažurirati."
+                    "Završenu ili rasprodanu izvedbu nije moguće ažurirati."
             );
         }
 
-        Performance performance = modelMapper.map(performanceDTO, Performance.class);
+        Performance performance = modelMapper.map(
+                performanceDTO, Performance.class
+        );
 
-
+        // 2. Dohvat predstave
         Show show = performanceFromDb.getShow();
 
         if (performanceDTO.getShowId() != null) {
             show = showRepository.findById(performanceDTO.getShowId())
-                    .orElseThrow(() ->
-                            new ResourceNotFoundException(
-                                    "Show", "showId", performanceDTO.getShowId()
-                            )
-                    );
+                    .orElseThrow(() -> new ResourceNotFoundException(
+                            "Show", "showId", performanceDTO.getShowId()
+                    ));
         }
 
-        // provjera jel ima prodanih tiketa za izvedbu koju želimo ažurirati
-        boolean hasSoldTickets = performanceSeatRepository.existsByPerformance_PerformanceIdAndStatus(
-                        performanceId,
-                        PerformanceSeatStatus.SOLD
-        );
-        // provera što se želi ažurirati
-        boolean showChanged =
-                !performanceFromDb.getShow().getShowId()
-                        .equals(show.getShowId());
+        // 3. Provjera prodanih sjedala
+        boolean hasSoldTickets =
+                performanceSeatRepository
+                        .existsByPerformance_PerformanceIdAndStatus(
+                                performanceId,
+                                PerformanceSeatStatus.SOLD
+                        );
 
-        boolean dateChanged =
-                !performanceFromDb.getLocalDateTime()
-                        .equals(performanceDTO.getLocalDateTime());
-
-        //provjera ako  ima prodanma bar jedna ulaznica za sada administrator ne može ništa mjenjati
+        // 4. Provjera privremeno zauzetih sjedala
         boolean hasHeldSeats =
-                performanceSeatRepository.existsByPerformance_PerformanceIdAndStatus(
-                        performanceId,
-                        PerformanceSeatStatus.HELD
-                );
+                performanceSeatRepository
+                        .existsByPerformance_PerformanceIdAndStatus(
+                                performanceId,
+                                PerformanceSeatStatus.HELD
+                        );
 
         if (hasSoldTickets || hasHeldSeats) {
             throw new APIException(
-                    "Izvedbu nije moguće ažurirati jer postoje prodane " +
-                            "ulaznice ili rezervirana sjedala."
+                    "Izvedbu nije moguće ažurirati jer postoje prodane "
+                            + "ulaznice ili privremeno zauzeta sjedala."
             );
         }
 
+        // 5. Dohvat dvorane
+        Hall currentHall = performanceFromDb.getHall();
+        Hall newHall = currentHall;
 
+        if (performanceDTO.getHallId() != null) {
+            newHall = hallRepository.findById(performanceDTO.getHallId())
+                    .orElseThrow(() -> new ResourceNotFoundException(
+                            "Hall", "hallId", performanceDTO.getHallId()
+                    ));
+        }
 
-        Hall hall = performanceFromDb.getHall();
+        Long newHallId = newHall.getHallId();
+        Long newShowId = show.getShowId();
+
+        boolean hallChanged =
+                !currentHall.getHallId().equals(newHallId);
+
+        // 6. Promjena dvorane dopuštena samo u nacrtu
+        if (hallChanged && currentStatus != PerformanceStatus.DRAFT) {
+            throw new APIException(
+                    "Dvoranu je moguće promijeniti samo ako je izvedba u nacrtu."
+            );
+        }
+
+        // 7. Provjera vremena početka
         LocalDateTime newStart = performance.getLocalDateTime();
 
-        if(newStart.isBefore(LocalDateTime.now() ) ) {
+        if (!newStart.isAfter(LocalDateTime.now())) {
             throw new APIException(
                     "Vrijeme početka izvedbe mora biti u budućnosti."
             );
@@ -407,51 +436,42 @@ public class PerformanceServiceImpl implements PerformanceService {
 
         LocalDateTime newEnd = newStart.plusMinutes(show.getDuration());
 
+        // 8. Provjera preklapanja termina u odabranoj dvorani
         List<Performance> overlapping =
                 performanceRepository.findOverlappingPerformances(
-                        newStart, newEnd, hall.getHallId()
+                        newStart,
+                        newEnd,
+                        newHallId
                 );
 
         overlapping.removeIf(p ->
                 p.getPerformanceId().equals(performanceId)
         );
 
-
         if (!overlapping.isEmpty()) {
+
             String message = overlapping.stream()
-                    .map(p -> "Predstava: " + p.getShow().getShowName() +
-                            ", početak: " + p.getLocalDateTime())
+                    .map(p -> "Izvedba: " + p.getShow().getShowName()
+                            + ", početak: " + p.getLocalDateTime() + ", u dvorani: " + p.getHall().getName())
                     .collect(Collectors.joining(" | "));
 
-            throw new APIException("Termin se preklapa s postojećim predstavama: " + message);
+            throw new APIException(
+                    "Termin se preklapa s postojećim izvedbama: " + message
+            );
         }
 
-
-        // provjera ststusa izvedbe
-
+        // 9. Provjera novog statusa
         PerformanceStatus newStatus = performanceDTO.getStatus();
 
-//        if (performanceFromDb.getStatus() != PerformanceStatus.DRAFT
-//                && newStatus == PerformanceStatus.DRAFT) {
-//
-//            throw new APIException(
-//                    "Objavljenu izvedbu nije moguće vratiti u status DRAFT."
-//            );
-//        }
-
-        if (newStatus == PerformanceStatus.FINISHED ||
-                newStatus == PerformanceStatus.SOLD_OUT) {
+        if (newStatus == PerformanceStatus.FINISHED
+                || newStatus == PerformanceStatus.SOLD_OUT) {
 
             throw new APIException(
                     "Status FINISHED ili SOLD_OUT nije moguće ručno postaviti."
             );
         }
 
-        performanceFromDb.setShow(show);
-        performanceFromDb.setDiscount(performance.getDiscount());
-        performanceFromDb.setPrice(performance.getPrice());
-
-
+        // 10. Izračun cijene s popustom
         double specialPrice = performanceDTO.getPrice()
                 - ((performanceDTO.getDiscount() * 0.01)
                 * performanceDTO.getPrice());
@@ -460,33 +480,135 @@ public class PerformanceServiceImpl implements PerformanceService {
                 .setScale(2, RoundingMode.HALF_UP)
                 .doubleValue();
 
-        performanceFromDb.setSpecialPrice(specialPrice);
+        // 11. Promjena dvorane i regeneriranje sjedala
+        if (hallChanged) {
 
-        // Ažuriranje cijene slobodnih sjedala
-        List<PerformanceSeat> availableSeats =
-                performanceSeatRepository.findByPerformance_PerformanceIdAndStatus(
-                        performanceId,
-                        PerformanceSeatStatus.AVAILABLE
+            List<Seat> newHallSeats =
+                    seatRepository.findByHall_HallId(newHallId);
+
+            if (newHallSeats.isEmpty()) {
+                throw new APIException(
+                        "Odabrana dvorana nema sjedala."
                 );
+            }
 
-        for (PerformanceSeat seat : availableSeats) {
-            seat.setPrice(specialPrice);
+            // OVDJE dodati provjeru povezanih CartItem i OrderItem zapisa
+            // prije brisanja postojećih sjedala.
+
+            // Provjera povezanih narudžbi
+            if (orderItemRepository
+                    .existsByPerformanceSeat_Performance_PerformanceId(performanceId)) {
+
+                throw new APIException(
+                        "Dvoranu nije moguće promijeniti jer postoje povezane narudžbe."
+                );
+            }
+
+            // Provjera povezanih košarica
+            if (cartItemRepository
+                    .existsByPerformanceSeat_Performance_PerformanceId(performanceId)) {
+
+                throw new APIException(
+                        "Dvoranu nije moguće promijeniti jer postoje sjedala u košaricama."
+                );
+            }
+
+            // Obriši postojeće PerformanceSeat zapise
+            entityManager.flush();
+
+            performanceSeatRepository.deleteByPerformanceId(performanceId);
+
+            // Ukloni stare entitete iz persistence contexta
+            entityManager.clear();
+
+            // Ponovno dohvati izvedbu
+            performanceFromDb = performanceRepository.findById(performanceId)
+                    .orElseThrow(() -> new ResourceNotFoundException(
+                            "Performance", "performanceId", performanceId
+                    ));
+
+            // Ponovno dohvati povezane entitete nakon clear()
+            newHall = hallRepository.findById(newHallId)
+                    .orElseThrow(() -> new ResourceNotFoundException(
+                            "Hall", "hallId", newHallId
+                    ));
+
+            show = showRepository.findById(newShowId)
+                    .orElseThrow(() -> new ResourceNotFoundException(
+                            "Show", "showId", newShowId
+                    ));
+
+            newHallSeats = seatRepository.findByHall_HallId(newHallId);
+
+            // Postavi novu dvoranu
+            performanceFromDb.setHall(newHall);
+
+            // Ažuriraj kapacitet izvedbe
+            performanceFromDb.setTotalSeats(newHallSeats.size());
+            performanceFromDb.setAvailableSeats(newHallSeats.size());
+
+            // Kreiraj nova sjedala
+            List<PerformanceSeat> inventory = new ArrayList<>();
+
+            for (Seat seat : newHallSeats) {
+
+                PerformanceSeat ps = new PerformanceSeat();
+
+                ps.setPerformance(performanceFromDb);
+                ps.setSeat(seat);
+                ps.setStatus(PerformanceSeatStatus.AVAILABLE);
+                ps.setHeldUntil(null);
+                ps.setHeldByCartId(null);
+                ps.setPrice(specialPrice);
+
+                inventory.add(ps);
+            }
+
+            performanceSeatRepository.saveAll(inventory);
+
+            // Uskladi obje strane veze
+            performanceFromDb.getPerformanceSeats().addAll(inventory);
+
+        } else {
+
+            // Dvorana nije promijenjena - ažuriraj samo cijene sjedala
+            List<PerformanceSeat> availableSeats =
+                    performanceSeatRepository
+                            .findByPerformance_PerformanceIdAndStatus(
+                                    performanceId,
+                                    PerformanceSeatStatus.AVAILABLE
+                            );
+
+            for (PerformanceSeat seat : availableSeats) {
+                seat.setPrice(specialPrice);
+            }
+
+            performanceSeatRepository.saveAll(availableSeats);
         }
 
-        performanceSeatRepository.saveAll(availableSeats);
-
+        // 12. Ažuriranje osnovnih podataka izvedbe
+        performanceFromDb.setShow(show);
+        performanceFromDb.setDiscount(performance.getDiscount());
+        performanceFromDb.setPrice(performance.getPrice());
+        performanceFromDb.setSpecialPrice(specialPrice);
         performanceFromDb.setStatus(newStatus);
+        performanceFromDb.setLocalDateTime(newStart);
 
+        // 13. Spremanje izvedbe
+        Performance savedPerformance =
+                performanceRepository.save(performanceFromDb);
 
-        performanceFromDb.setLocalDateTime(performanceDTO.getLocalDateTime());
-        // Save to database
-        Performance savedPerformance = performanceRepository.save(performanceFromDb);
+        PerformanceDTO dto = modelMapper.map(
+                savedPerformance, PerformanceDTO.class
+        );
 
+        dto.setCategoryName(
+                savedPerformance.getShow().getCategory().getCategoryName()
+        );
 
-        PerformanceDTO dto = modelMapper.map(savedPerformance, PerformanceDTO.class);
-        dto.setCategoryName(savedPerformance.getShow().getCategory().getCategoryName());
         return dto;
     }
+
 
     @Override
     public PerformanceDTO patchedUpdatePerformance(Long performanceId, Map<String, Object> patchPayLoad) {
@@ -595,111 +717,245 @@ public class PerformanceServiceImpl implements PerformanceService {
 
     @Override
     public PerformanceDTO updatePerformanceImage(Long performanceId, MultipartFile image) throws IOException {
-        // Get the performance from DB
+
+        // Dohvati izvedbu iz baze
         Performance performanceFromDB = performanceRepository.findById(performanceId)
-                .orElseThrow(() -> new ResourceNotFoundException("Performance", "performanceId", performanceId));
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Performance", "performanceId", performanceId
+                ));
 
-        // Upload image to server
-        // Get the file name of uploaded image
-        String fileName = fileService.uploadImage(path, image);
+        // Spremi URL prethodne fotografije
+        String oldImageUrl = performanceFromDB.getImage();
 
-        // Updating the new file name to the performance
-        performanceFromDB.setImage(fileName);
+        // Učitaj novu fotografiju na Cloudinary
+        String newImageUrl = fileService.uploadImage(path, image);
 
-        // Save updated performance
-        Performance updatedPerformance = performanceRepository.save(performanceFromDB);
+        Performance updatedPerformance;
 
-        // return DTO after mapping performance to DTO
+        try {
+            // Ažuriraj URL nove fotografije u bazi
+            performanceFromDB.setImage(newImageUrl);
+
+            // Spremi promjenu u bazu
+            updatedPerformance = performanceRepository.saveAndFlush(performanceFromDB);
+
+        } catch (RuntimeException ex) {
+
+            // Ako spremanje u bazu ne uspije, obriši novoučitanu fotografiju
+            try {
+                fileService.deleteImage(newImageUrl);
+            } catch (IOException cleanupException) {
+                ex.addSuppressed(cleanupException);
+            }
+
+            throw ex;
+        }
+
+        // Nakon uspješnog spremanja obriši prethodnu fotografiju
+        if (oldImageUrl != null && !oldImageUrl.isBlank()
+                && !oldImageUrl.equals(newImageUrl)) {
+
+            try {
+                fileService.deleteImage(oldImageUrl);
+            } catch (IOException ex) {
+                // Nova fotografija je već spremljena.
+                // Ne prekidamo zahtjev zbog neuspjelog čišćenja stare fotografije.
+                // Ovdje je poželjno zabilježiti grešku loggerom.
+            }
+        }
+
         return modelMapper.map(updatedPerformance, PerformanceDTO.class);
     }
 
+
     @Override
-    public PerformanceResponse getAllPerformances(Integer pageNumber, Integer pageSize, String sortBy, String sortDir) {
-        SortValidator.validateSort(sortBy,sortDir);
+    public void deletePerformanceImage(Long performanceId) throws IOException {
 
+        Performance performance = performanceRepository.findById(performanceId)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Performance", "performanceId", performanceId
+                ));
 
+        String imageUrl = performance.getImage();
 
-        Specification<Performance> specification = (root, query, cb) ->{
-            List<Predicate> predicates = new ArrayList<>();
-
-            Join<Performance,Show> showJoin = root.join("show");
-            Join<Show,Category> categoryJoin = showJoin.join("category");
-
-            query.distinct(true);
-
-//            if (category != null) {
-//                predicates.add( cb.equal(categoryJoin.get("categoryName"), category));
-//            }
-//
-//            if(showId != null) {
-//                predicates.add( cb.equal(showJoin.get("showId"), showId));
-//            }
-
-//            predicates.add(
-//                    cb.greaterThan(root.get("localDateTime"), cb.currentTimestamp())
-//            );
-
-//            predicates.add(
-//                    cb.equal(root.get("status"), PerformanceStatus.PUBLISHED)
-//            );
-
-//            if (name != null && !name.isBlank()) {
-//                predicates.add(
-//                        cb.like(
-//                                cb.lower(showJoin.get("showName")),
-//                                "%" + name.toLowerCase() + "%"
-//                        )
-//                );
-//            }
-            // sort manual
-            SortHelper.applySort(query, cb, root, sortBy, sortDir);
-
-            return predicates.isEmpty()
-                    ? cb.conjunction() // "true" predicate
-                    : cb.and((jakarta.persistence.criteria.Predicate[]) predicates.toArray(new Predicate[0]));
-
-        };
-
-        Pageable pageDetails = PageRequest.of(pageNumber, pageSize);
-
-        Page<Performance> pageProducts = performanceRepository.findAll(specification, pageDetails);
-
-        List<Performance> performanceList = pageProducts.getContent();
-
-        int numberSeat = 0;
-
-        for(Performance performance : performanceList ) {
-            numberSeat = performanceSeatRepository.countSeatsByPerformanceIdAndStatus(performance.getPerformanceId(), PerformanceSeatStatus.AVAILABLE);
-
-            performance.setAvailableSeats(numberSeat);
-
+        if (imageUrl == null || imageUrl.isBlank()) {
+            throw new APIException("Izvedba nema spremljenu fotografiju.");
         }
 
+        fileService.deleteImage(imageUrl);
 
-        //List<Product> productList = productRepository.findAll( specification);
+        performance.setImage(null);
+        performanceRepository.save(performance);
+    }
 
-        List<PerformanceDTO> performanceDTOS = performanceList.stream()
-                .map(performance -> {
-                    PerformanceDTO dto = modelMapper.map(performance, PerformanceDTO.class);
-                    dto.setCategoryName(performance.getShow().getCategory().getCategoryName());
-                    dto.setImage(performance.getImage());
-                    dto.setAvailableSeats(performance.getAvailableSeats());
-                    return dto;
-                })
-                .toList();
+    @Override
+    @Transactional(readOnly = true)
+    public PerformanceResponse getAllPerformances(
+            Integer pageNumber,
+            Integer pageSize,
+            String sortBy,
+            String sortDir,
+            String name,
+            Long hallId,
+            PerformanceStatus status,
+            LocalDate dateFrom,
+            LocalDate dateTo
+    ) {
 
+        SortValidator.validateSort(sortBy, sortDir);
 
-        PerformanceResponse performanceResponse = new PerformanceResponse();
-        performanceResponse.setContent(performanceDTOS);
-        performanceResponse.setPageNumber(pageProducts.getNumber());
-        performanceResponse.setPageSize(pageProducts.getSize());
-        performanceResponse.setTotalElements(pageProducts.getTotalElements());
-        performanceResponse.setTotalPages(pageProducts.getTotalPages());
-        performanceResponse.setLastPage(pageProducts.isLast());
+        // Provjera raspona datuma
+        if (dateFrom != null
+                && dateTo != null
+                && dateFrom.isAfter(dateTo)) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Početni datum ne može biti nakon završnog datuma."
+            );
+        }
+
+        Specification<Performance> specification = (root, query, cb) -> {
+
+            List<Predicate> predicates = new ArrayList<>();
+
+            Join<Performance, Show> showJoin =
+                    root.join("show");
+
+            // Pretraživanje naziva predstave
+            if (name != null && !name.isBlank()) {
+
+                predicates.add(
+                        cb.like(
+                                cb.lower(showJoin.get("showName")),
+                                "%" + name.trim()
+                                        .toLowerCase(Locale.ROOT) + "%"
+                        )
+                );
+            }
+
+            // Filter prema dvorani
+            if (hallId != null) {
+
+                predicates.add(
+                        cb.equal(
+                                root.get("hall").get("hallId"),
+                                hallId
+                        )
+                );
+            }
+
+            // Filter prema statusu izvedbe
+            if (status != null) {
+
+                predicates.add(
+                        cb.equal(
+                                root.get("status"),
+                                status
+                        )
+                );
+            }
+
+            // Početni datum izvedbe
+            if (dateFrom != null) {
+
+                predicates.add(
+                        cb.greaterThanOrEqualTo(
+                                root.<LocalDateTime>get("localDateTime"),
+                                dateFrom.atStartOfDay()
+                        )
+                );
+            }
+
+            // Završni datum izvedbe
+            if (dateTo != null) {
+
+                predicates.add(
+                        cb.lessThan(
+                                root.<LocalDateTime>get("localDateTime"),
+                                dateTo.plusDays(1).atStartOfDay()
+                        )
+                );
+            }
+
+            // Postojeća logika sortiranja
+            SortHelper.applySort(
+                    query,
+                    cb,
+                    root,
+                    sortBy,
+                    sortDir
+            );
+
+            return cb.and(
+                    predicates.toArray(new Predicate[0])
+            );
+        };
+
+        // Paginacija
+        Pageable pageDetails = PageRequest.of(
+                pageNumber,
+                pageSize
+        );
+
+        Page<Performance> pagePerformances =
+                performanceRepository.findAll(
+                        specification,
+                        pageDetails
+                );
+
+        // Mapiranje izvedbi
+        List<PerformanceDTO> performanceDTOs =
+                pagePerformances.getContent()
+                        .stream()
+                        .map(performance -> {
+
+                            PerformanceDTO dto = modelMapper.map(
+                                    performance,
+                                    PerformanceDTO.class
+                            );
+
+                            dto.setCategoryName(
+                                    performance.getShow()
+                                            .getCategory()
+                                            .getCategoryName()
+                            );
+
+                            dto.setHallName(
+                                    performance.getHall().getName()
+                            );
+
+                            dto.setImage(
+                                    performance.getImage()
+                            );
+
+                            int availableSeats =
+                                    performanceSeatRepository
+                                            .countSeatsByPerformanceIdAndStatus(
+                                                    performance.getPerformanceId(),
+                                                    PerformanceSeatStatus.AVAILABLE
+                                            );
+
+                            dto.setAvailableSeats(availableSeats);
+
+                            return dto;
+
+                        })
+                        .toList();
+
+        // Priprema odgovora
+        PerformanceResponse performanceResponse =
+                new PerformanceResponse();
+
+        performanceResponse.setContent(performanceDTOs);
+        performanceResponse.setPageNumber(pagePerformances.getNumber());
+        performanceResponse.setPageSize(pagePerformances.getSize());
+        performanceResponse.setTotalElements(pagePerformances.getTotalElements());
+        performanceResponse.setTotalPages(pagePerformances.getTotalPages());
+        performanceResponse.setLastPage(pagePerformances.isLast());
 
         return performanceResponse;
     }
-
 
     //method for patch update
     public Performance apply(Map<String, Object> patchPayLoad, Performance tempPerformance) {
@@ -711,6 +967,195 @@ public class PerformanceServiceImpl implements PerformanceService {
         performanceNode.setAll(patchNode);
 
         return objectMapper.convertValue(performanceNode, Performance.class);
+    }
+
+
+
+    @Override
+    @Transactional(readOnly = true)
+    public AdminPerformanceDetailsDTO getAdminPerformanceDetails(
+            Long performanceId
+    ) {
+
+        // 1. Dohvaćanje izvedbe
+        Performance performance = performanceRepository
+                .findById(performanceId)
+                .orElseThrow(() ->
+                        new ResourceNotFoundException(
+                                "Performance",
+                                "performanceId",
+                                performanceId
+                        )
+                );
+
+        // 2. Ukupan kapacitet
+        int totalSeats = performance.getTotalSeats();
+
+        // 3. Broj prodanih ulaznica
+        long soldTickets =
+                orderItemRepository.countSoldTicketsByPerformanceId(
+                        performanceId
+                );
+
+        // 4. Dostupna sjedala
+        int availableSeats =
+                performanceSeatRepository
+                        .countSeatsByPerformanceIdAndStatus(
+                                performanceId,
+                                PerformanceSeatStatus.AVAILABLE
+                        );
+
+        // 5. Privremeno zauzeta sjedala
+        int heldSeats =
+                performanceSeatRepository
+                        .countSeatsByPerformanceIdAndStatus(
+                                performanceId,
+                                PerformanceSeatStatus.HELD
+                        );
+
+        // 6. Ostvareni prihod
+        Double revenue =
+                orderItemRepository.getRevenueByPerformanceId(
+                        performanceId
+                );
+
+        BigDecimal totalRevenue = BigDecimal.valueOf(
+                revenue != null ? revenue : 0.0
+        ).setScale(2, RoundingMode.HALF_UP);
+
+        // 7. Izračun popunjenosti
+        BigDecimal occupancyPercentage = totalSeats > 0
+                ? BigDecimal.valueOf(soldTickets)
+                .multiply(BigDecimal.valueOf(100))
+                .divide(
+                        BigDecimal.valueOf(totalSeats),
+                        2,
+                        RoundingMode.HALF_UP
+                )
+                : BigDecimal.ZERO.setScale(2);
+
+        // 8. Priprema statističkih podataka
+        PerformanceStatisticsDTO statistics =
+                new PerformanceStatisticsDTO(
+                        totalSeats,
+                        soldTickets,
+                        availableSeats,
+                        heldSeats,
+                        totalRevenue,
+                        occupancyPercentage
+                );
+
+        // 9. Mapiranje osnovnih podataka izvedbe
+        PerformanceDTO dto = new PerformanceDTO();
+
+        dto.setPerformanceId(performance.getPerformanceId());
+
+        dto.setShowId(performance.getShow().getShowId());
+        dto.setShowName(performance.getShow().getShowName());
+        dto.setShowDescription(
+                performance.getShow().getShowDescription()
+        );
+
+        dto.setCategoryName(
+                performance.getShow()
+                        .getCategory()
+                        .getCategoryName()
+        );
+
+        dto.setHallId(performance.getHall().getHallId());
+        dto.setHallName(performance.getHall().getName());
+
+        dto.setImage(performance.getImage());
+
+        dto.setPrice(performance.getPrice());
+        dto.setDiscount(performance.getDiscount());
+        dto.setSpecialPrice(performance.getSpecialPrice());
+
+        dto.setLocalDateTime(performance.getLocalDateTime());
+        dto.setStatus(performance.getStatus());
+
+        dto.setTotalSeats(totalSeats);
+        dto.setAvailableSeats(availableSeats);
+
+        // 10. Priprema konačnog odgovora
+        return new AdminPerformanceDetailsDTO(
+                dto,
+                statistics,
+                performance.getShow().getDuration()
+        );
+    }
+
+
+    @Override
+    @Transactional(readOnly = true)
+    public PerformanceBuyerResponse getPerformanceBuyers(
+            Long performanceId,
+            Integer pageNumber,
+            Integer pageSize,
+            String search
+    ) {
+
+        // 1. Provjera postoji li izvedba
+        if (!performanceRepository.existsById(performanceId)) {
+
+            throw new ResourceNotFoundException(
+                    "Performance",
+                    "performanceId",
+                    performanceId
+            );
+        }
+
+        // 2. Priprema pretraživanja
+        String searchTerm =
+                search == null ? "" : search.trim();
+
+        // 3. Paginacija
+        Pageable pageable = PageRequest.of(
+                pageNumber,
+                pageSize
+        );
+
+        // 4. Dohvaćanje kupaca izvedbe
+        Page<Object[]> pageBuyers =
+                orderItemRepository.findPerformanceBuyers(
+                        performanceId,
+                        searchTerm,
+                        pageable
+                );
+
+        // 5. Mapiranje rezultata
+        List<PerformanceBuyerDTO> buyers =
+                pageBuyers.getContent()
+                        .stream()
+                        .map(row -> new PerformanceBuyerDTO(
+
+                                (String) row[0],
+
+                                (String) row[1],
+
+                                ((Number) row[2]).longValue(),
+
+                                BigDecimal.valueOf(
+                                        ((Number) row[3]).doubleValue()
+                                ).setScale(
+                                        2,
+                                        RoundingMode.HALF_UP
+                                )
+                        ))
+                        .toList();
+
+        // 6. Priprema odgovora
+        PerformanceBuyerResponse response =
+                new PerformanceBuyerResponse();
+
+        response.setContent(buyers);
+        response.setPageNumber(pageBuyers.getNumber());
+        response.setPageSize(pageBuyers.getSize());
+        response.setTotalElements(pageBuyers.getTotalElements());
+        response.setTotalPages(pageBuyers.getTotalPages());
+        response.setLastPage(pageBuyers.isLast());
+
+        return response;
     }
 
 //    public Map<Long, Integer> getTotalReservedQuantities() {

@@ -4,6 +4,7 @@ import com.ecommerce.project.model.User;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import org.springframework.security.authentication.DisabledException;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetails;
@@ -22,24 +23,41 @@ public class UserDetailsImpl implements UserDetails {
     private Long id;
     private String username;
     private String email;
+    private Long tokenVersion;
+    private boolean blocked;
+    private boolean emailVerified;
 
     @JsonIgnore
     private String password;
 
     private Collection<? extends GrantedAuthority> authorities;
 
-    public UserDetailsImpl(Long id, String username, String email, String password,
-                           Collection<? extends GrantedAuthority> authorities) {
+    public UserDetailsImpl(
+            Long id,
+            String username,
+            String email,
+            String password,
+            Collection<? extends GrantedAuthority> authorities,
+            Long tokenVersion,
+            boolean blocked,
+            boolean emailVerified
+    ) {
         this.id = id;
         this.username = username;
         this.email = email;
         this.password = password;
         this.authorities = authorities;
+        this.tokenVersion = tokenVersion;
+        this.blocked = blocked;
+        this.emailVerified = emailVerified;
     }
 
     public static UserDetailsImpl build(User user) {
+
         List<GrantedAuthority> authorities = user.getRoles().stream()
-                .map(role -> new SimpleGrantedAuthority(role.getRoleName().name()))
+                .map(role -> new SimpleGrantedAuthority(
+                        role.getRoleName().name()
+                ))
                 .collect(Collectors.toList());
 
         return new UserDetailsImpl(
@@ -47,8 +65,26 @@ public class UserDetailsImpl implements UserDetails {
                 user.getUserName(),
                 user.getEmail(),
                 user.getPassword(),
-                authorities
+                authorities,
+                user.getTokenVersion(),
+                user.isBlocked(),
+                user.isEmailVerified()
         );
+    }
+
+    public void validateAccountStatus() {
+
+        if (blocked) {
+            throw new DisabledException(
+                    "Vaš korisnički račun je blokiran."
+            );
+        }
+
+        if (!emailVerified) {
+            throw new DisabledException(
+                    "Molimo aktivirajte svoju e-poštu prije prijave."
+            );
+        }
     }
 
     @Override
